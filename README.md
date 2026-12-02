@@ -1,36 +1,30 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 2048: Half-Life
+
+A variant of 2048 where high-value tiles decay if you stall. Built with Next.js, TypeScript, Tailwind CSS, and Bun, featuring deterministic daily boards, Web Audio synthesis, and compact verifiable replay links.
+
+## Mechanics
+
+- **Scaling Half-Life:** Any tile of `32` or higher develops a draining perimeter ring. Higher tiers receive more time to keep late-game builds fair. If the ring empties before the tile merges, it decays down one tier (`64 → 32`).
+- **Three Difficulty Modes:**
+  - **Easy:** 14 moves at `32` (+3 moves per higher tier)
+  - **Normal:** 9 moves at `32` (+2 moves per higher tier)
+  - **Hard:** 10 seconds real-time at `32` (+3s per higher tier)
+- **Daily Seeded Boards:** Every UTC date seeds a deterministic Mulberry32 PRNG per difficulty, so everyone playing on the same day gets the exact same tile spawns.
+- **Verifiable Share Links (`?run=`):** Completed or in-progress runs pack the UTC date offset, difficulty, player name, elapsed time, and 2-bit move stream (plus 1-byte move delta-times in Hard mode) into a Base64URL hash. Opening a link replays and verifies the score client-side with adjustable playback speed (`0.5x`, `1x`, `2x`, `4x`).
+- **Controls & Audio:** Supports Arrow keys, WASD, click-and-drag, and touch swipes, paired with zero-asset Web Audio API synth feedback.
+
+## Tech Stack
+
+- **Runtime & Package Manager:** Bun
+- **Framework:** Next.js (App Router)
+- **Language:** TypeScript
+- **Styling:** Tailwind CSS
+- **Icons:** Lucide React
+- **Audio:** Native Web Audio API
 
 ## Getting Started
 
-First, run the development server:
-
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
+bun install
 bun dev
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

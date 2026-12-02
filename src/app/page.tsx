@@ -96,6 +96,7 @@ export default function HomePage() {
   const gameStateRef = useRef<GameState | null>(null);
   const prngRef = useRef<(() => number) | null>(null);
   const lastMoveTimeRef = useRef<number>(0);
+  const pauseStartRef = useRef<number | null>(null);
   const popupIdRef = useRef<number>(1);
 
   const [decodedRun, setDecodedRun] = useState<DecodedRun | null>(null);
@@ -105,6 +106,29 @@ export default function HomePage() {
   const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
   const replayPrngRef = useRef<(() => number) | null>(null);
   const replayStateRef = useRef<GameState | null>(null);
+
+  const isTimerFrozen =
+    view !== "game" ||
+    gameState?.status !== "playing" ||
+    showMilestone ||
+    shareOpen ||
+    infoOpen;
+
+  useEffect(() => {
+    if (view !== "game") {
+      pauseStartRef.current = null;
+      return;
+    }
+
+    if (isTimerFrozen) {
+      if (pauseStartRef.current === null) {
+        pauseStartRef.current = performance.now();
+      }
+    } else if (pauseStartRef.current !== null) {
+      lastMoveTimeRef.current += performance.now() - pauseStartRef.current;
+      pauseStartRef.current = null;
+    }
+  }, [view, isTimerFrozen]);
 
   useEffect(() => {
     setSeedDate(getTodayUTC());
@@ -200,6 +224,7 @@ export default function HomePage() {
       prngRef.current = prng;
       gameStateRef.current = initial;
       lastMoveTimeRef.current = performance.now();
+      pauseStartRef.current = null;
       setGameState(initial);
       setScorePopups([]);
       setShowMilestone(false);
@@ -215,7 +240,14 @@ export default function HomePage() {
     (direction: Direction) => {
       const current = gameStateRef.current;
       const prng = prngRef.current;
-      if (!current || !prng || current.status !== "playing" || showMilestone) {
+      if (
+        !current ||
+        !prng ||
+        current.status !== "playing" ||
+        showMilestone ||
+        shareOpen ||
+        infoOpen
+      ) {
         return;
       }
 
@@ -278,16 +310,13 @@ export default function HomePage() {
         synth.playGameOver();
       }
     },
-    [milestoneDismissed, showMilestone, updateBestScores],
+    [milestoneDismissed, showMilestone, shareOpen, infoOpen, updateBestScores],
   );
 
   const togglePause = () => {
     const current = gameStateRef.current;
     if (!current || current.status === "gameover" || showMilestone) return;
     const nextStatus = current.status === "paused" ? "playing" : "paused";
-    if (nextStatus === "playing") {
-      lastMoveTimeRef.current = performance.now();
-    }
     const updated: GameState = { ...current, status: nextStatus };
     gameStateRef.current = updated;
     setGameState(updated);
@@ -296,13 +325,10 @@ export default function HomePage() {
   const handleContinueMilestone = () => {
     setMilestoneDismissed(true);
     setShowMilestone(false);
-    lastMoveTimeRef.current = performance.now();
   };
 
   useEffect(() => {
-    if (view !== "game" || gameState?.status !== "playing" || showMilestone) {
-      return;
-    }
+    if (isTimerFrozen) return;
 
     const timer = window.setInterval(() => {
       const current = gameStateRef.current;
@@ -316,17 +342,10 @@ export default function HomePage() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [view, gameState?.status, showMilestone]);
+  }, [isTimerFrozen]);
 
   useEffect(() => {
-    if (
-      view !== "game" ||
-      gameState?.status !== "playing" ||
-      gameState.difficulty !== "hard" ||
-      showMilestone
-    ) {
-      return;
-    }
+    if (isTimerFrozen || gameState?.difficulty !== "hard") return;
 
     let lastTime = performance.now();
     const interval = window.setInterval(() => {
@@ -349,7 +368,7 @@ export default function HomePage() {
     }, 50);
 
     return () => window.clearInterval(interval);
-  }, [view, gameState?.status, gameState?.difficulty, showMilestone]);
+  }, [isTimerFrozen, gameState?.difficulty]);
 
   useEffect(() => {
     if (view !== "replay" || !replayPlaying || !decodedRun) return;
@@ -365,13 +384,16 @@ export default function HomePage() {
       if (!current || !prng) return;
 
       let working = current;
+      let tickDecayed = 0;
       const deltaTenths =
         decodedRun.difficulty === "hard"
           ? (decodedRun.moveDeltas[replayStep] ?? 0)
           : 0;
 
       if (decodedRun.difficulty === "hard" && deltaTenths > 0) {
-        working = tickRealTimeDecay(working, deltaTenths / 10).state;
+        const tickRes = tickRealTimeDecay(working, deltaTenths / 10);
+        working = tickRes.state;
+        tickDecayed = tickRes.decayedCount;
       }
 
       const dir = decodedRun.moves[replayStep];
@@ -379,6 +401,20 @@ export default function HomePage() {
       replayStateRef.current = res.state;
       setReplayState(res.state);
       setReplayStep((s) => s + 1);
+
+      if (res.mergedValues.length > 0) {
+        synth.playMerge(res.mergedValues);
+      } else if (res.moved) {
+        synth.playSlide();
+      }
+
+      if (res.decayedCount + tickDecayed > 0) {
+        synth.playDecay();
+      }
+
+      if (res.state.status === "gameover") {
+        synth.playGameOver();
+      }
     }, REPLAY_DELAY_MS[replaySpeed]);
 
     return () => window.clearTimeout(timer);
@@ -657,6 +693,19 @@ export default function HomePage() {
                 className="rounded-xl border border-[#292825] bg-[#181816] px-2.5 py-2 text-xs font-semibold tabular-nums text-stone-200 transition hover:border-[#3a3835]"
               >
                 {replaySpeed}x
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={muted ? "Unmute audio" : "Mute audio"}
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-200 transition hover:border-[#3a3835]"
+              >
+                {muted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-red-400" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-orange-400" />
+                )}
               </button>
 
               <button
