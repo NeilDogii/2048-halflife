@@ -1,26 +1,98 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: #090d16;
+  color: #f1f5f9;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Hide default cursor on desktop fine-pointer devices when custom cursor is active */
+@media (pointer: fine) {
+  body.custom-cursor-active,
+  body.custom-cursor-active * {
+    cursor: none !important;
+  }
+}
+
+@keyframes tile-spawn {
+  0% {
+    transform: scale(0.35);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes tile-merge {
+  0% {
+    transform: scale(0.85);
+  }
+  45% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes tile-decay-hit {
+  0% {
+    transform: scale(1.08);
+    filter: brightness(1.4);
+  }
+  30% {
+    transform: translateX(-3px) scale(0.95);
+  }
+  60% {
+    transform: translateX(3px) scale(0.95);
+  }
+  100% {
+    transform: translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes decay-urgent-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 18px 4px rgba(244, 63, 94, 0.85);
+  }
+}
+
+.animate-tile-spawn {
+  animation: tile-spawn 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-tile-merge {
+  animation: tile-merge 210ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.animate-tile-decay-hit {
+  animation: tile-decay-hit 280ms ease-out forwards;
+}
+
+.animate-decay-urgent {
+  animation: decay-urgent-pulse 900ms ease-in-out infinite;
 }
