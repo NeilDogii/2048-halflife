@@ -11,36 +11,57 @@ export interface DifficultyConfig {
   label: string;
   tagline: string;
   timerMode: TimerMode;
-  decayLimit: number; // moves for easy/normal, seconds for hard
-  minDecayValue: number; // tiles >= this value get a decay timer
+  baseDecayLimit: number; // limit for tile 32
+  decayStepPerTier: number; // extra moves/seconds added per tier above 32
+  minDecayValue: number;
 }
 
 export const DIFFICULTY_CONFIGS: Record<Difficulty, DifficultyConfig> = {
   easy: {
     id: "easy",
     label: "Easy",
-    tagline: "Tiles ≥ 32 decay after 16 moves",
+    tagline: "14 moves at 32 (+3 per higher tier)",
     timerMode: "moves",
-    decayLimit: 16,
+    baseDecayLimit: 14,
+    decayStepPerTier: 3,
     minDecayValue: 32,
   },
   normal: {
     id: "normal",
     label: "Normal",
-    tagline: "Tiles ≥ 32 decay after 10 moves",
+    tagline: "9 moves at 32 (+2 per higher tier)",
     timerMode: "moves",
-    decayLimit: 10,
+    baseDecayLimit: 9,
+    decayStepPerTier: 2,
     minDecayValue: 32,
   },
   hard: {
     id: "hard",
     label: "Hard",
-    tagline: "Tiles ≥ 32 decay after 12 seconds (real-time)",
+    tagline: "10s real-time at 32 (+3s per higher tier)",
     timerMode: "seconds",
-    decayLimit: 12,
+    baseDecayLimit: 10,
+    decayStepPerTier: 3,
     minDecayValue: 32,
   },
 };
+
+/**
+ * Returns the decay limit (moves or seconds) for a given tile value and difficulty.
+ * Returns null if the tile is below the decay threshold.
+ */
+export function getDecayLimit(
+  difficulty: Difficulty,
+  value: number,
+): number | null {
+  const cfg = DIFFICULTY_CONFIGS[difficulty];
+  if (value < cfg.minDecayValue) return null;
+  const tierAboveMin = Math.max(
+    0,
+    Math.round(Math.log2(value)) - Math.round(Math.log2(cfg.minDecayValue)),
+  );
+  return cfg.baseDecayLimit + tierAboveMin * cfg.decayStepPerTier;
+}
 
 export interface Tile {
   id: number;
@@ -50,7 +71,7 @@ export interface Tile {
   isNew?: boolean;
   isMerged?: boolean;
   justDecayed?: boolean;
-  decayRemaining: number | null; // null if tile < minDecayValue
+  decayRemaining: number | null;
   decayMax: number | null;
 }
 
@@ -58,11 +79,13 @@ export interface GameState {
   tiles: Tile[];
   score: number;
   maxTile: number;
+  hasReached2048: boolean;
   status: GameStatus;
   difficulty: Difficulty;
   seedDate: string; // YYYY-MM-DD (UTC)
   playerName: string;
   moves: Direction[];
+  moveDeltas: number[]; // tenths of a second since previous move (used in Hard mode)
   elapsedSeconds: number;
   nextTileId: number;
 }
@@ -74,6 +97,7 @@ export interface DecodedRun {
   totalSeconds: number;
   playerName: string;
   moves: Direction[];
+  moveDeltas: number[];
   verifiedScore: number;
   verifiedMaxTile: number;
   isValid: boolean;

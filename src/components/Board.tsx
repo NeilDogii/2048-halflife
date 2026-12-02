@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
-import { Play, RotateCcw, Share2 } from "lucide-react";
+import { PointerEvent, useEffect, useRef } from "react";
+import { Play, RotateCcw, Share2, Trophy } from "lucide-react";
 import { Direction, GameStatus, Tile as TileType } from "@/engine/types";
 import { Tile } from "./Tile";
 
@@ -10,11 +10,14 @@ interface BoardProps {
   status: GameStatus;
   score: number;
   maxTile: number;
+  shakeKey?: number;
+  showMilestone?: boolean;
   isReplaying?: boolean;
   onMove: (direction: Direction) => void;
   onResume: () => void;
   onRestart: () => void;
   onShare: () => void;
+  onContinueMilestone?: () => void;
 }
 
 const KEY_TO_DIRECTION: Record<string, Direction> = {
@@ -29,20 +32,26 @@ const KEY_TO_DIRECTION: Record<string, Direction> = {
 };
 
 const EMPTY_CELLS = Array.from({ length: 16 }, (_, i) => i);
+const SWIPE_THRESHOLD = 28;
 
 export function Board({
   tiles,
   status,
   score,
   maxTile,
+  shakeKey = 0,
+  showMilestone = false,
   isReplaying = false,
   onMove,
   onResume,
   onRestart,
   onShare,
+  onContinueMilestone,
 }: BoardProps) {
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+
   useEffect(() => {
-    if (status !== "playing" || isReplaying) return;
+    if (status !== "playing" || isReplaying || showMilestone) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -64,22 +73,57 @@ export function Board({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [status, isReplaying, onMove]);
+  }, [status, isReplaying, showMilestone, onMove]);
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (status !== "playing" || isReplaying || showMilestone) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    dragStartRef.current = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (!dragStartRef.current) return;
+    const dx = e.clientX - dragStartRef.current.x;
+    const dy = e.clientY - dragStartRef.current.y;
+    dragStartRef.current = null;
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    if (Math.max(absX, absY) < SWIPE_THRESHOLD) return;
+
+    if (absX > absY) {
+      onMove(dx > 0 ? "right" : "left");
+    } else {
+      onMove(dy > 0 ? "down" : "up");
+    }
+  };
+
+  const handlePointerCancel = () => {
+    dragStartRef.current = null;
+  };
 
   return (
-    <div className="relative aspect-square w-full max-w-115 rounded-2xl border border-slate-800/90 bg-slate-900/90 p-2 shadow-[0_20px_60px_rgba(2,6,23,0.75)] sm:p-2.5">
-      {/* Inner coordinate space shared by background cells and absolute tiles */}
+    <div
+      key={shakeKey > 0 ? `shake-${shakeKey}` : "board"}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      className={`relative aspect-square w-full max-w-115 touch-none select-none rounded-2xl border border-[#292825] bg-[#181816] p-2 sm:p-2.5 ${shakeKey > 0 ? "animate-board-shake" : ""}`}
+    >
       <div className="relative h-full w-full">
-        {/* Background 4x4 grid */}
         <div className="grid h-full w-full grid-cols-4 grid-rows-4">
           {EMPTY_CELLS.map((cell) => (
             <div key={cell} className="p-1.5 sm:p-2">
-              <div className="h-full w-full rounded-xl bg-slate-800/45 ring-1 ring-inset ring-slate-700/35" />
+              <div className="h-full w-full rounded-xl bg-[#201f1d] ring-1 ring-inset ring-[#2b2a27]" />
             </div>
           ))}
         </div>
 
-        {/* Active tiles layer */}
         <div className="pointer-events-none absolute inset-0">
           {tiles.map((tile) => (
             <Tile key={tile.id} tile={tile} />
@@ -87,17 +131,16 @@ export function Board({
         </div>
       </div>
 
-      {/* Pause Overlay */}
-      {status === "paused" && !isReplaying && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 rounded-2xl bg-slate-950/80 backdrop-blur-sm">
-          <p className="text-xs font-semibold uppercase tracking-[0.25em] text-sky-400">
+      {status === "paused" && !isReplaying && !showMilestone && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 rounded-2xl bg-[#111110]/85 backdrop-blur-sm">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-stone-400">
             Paused
           </p>
-          <p className="text-sm text-slate-400">All decay timers are frozen.</p>
+          <p className="text-sm text-stone-500">Decay timers are frozen.</p>
           <button
             type="button"
             onClick={onResume}
-            className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#f4f1ea] px-5 py-2.5 text-sm font-semibold text-[#111110] transition hover:bg-white"
           >
             <Play className="h-4 w-4 fill-current" />
             Resume
@@ -105,33 +148,71 @@ export function Board({
         </div>
       )}
 
-      {/* Game Over Overlay */}
-      {status === "gameover" && !isReplaying && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 rounded-2xl bg-slate-950/85 p-6 text-center backdrop-blur-md">
+      {showMilestone && !isReplaying && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 rounded-2xl bg-[#111110]/88 p-6 text-center backdrop-blur-sm">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#3a3835] bg-[#201f1d] text-amber-400">
+            <Trophy className="h-6 w-6" />
+          </div>
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-rose-400">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-400">
+              Milestone Reached
+            </p>
+            <h2 className="mt-1 text-3xl font-bold tracking-tight text-[#f4f1ea]">
+              2048
+            </h2>
+            <p className="mt-1 text-sm text-stone-400">
+              Keep pushing for 4096 or lock in your score.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onContinueMilestone}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#f4f1ea] px-4 py-2.5 text-sm font-semibold text-[#111110] transition hover:bg-white"
+            >
+              <Play className="h-4 w-4 fill-current" />
+              Keep Going
+            </button>
+            <button
+              type="button"
+              onClick={onShare}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#3a3835] bg-[#201f1d] px-4 py-2.5 text-sm font-semibold text-[#f4f1ea] transition hover:bg-[#2a2926]"
+            >
+              <Share2 className="h-4 w-4" />
+              Share Run
+            </button>
+          </div>
+        </div>
+      )}
+
+      {status === "gameover" && !isReplaying && !showMilestone && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 rounded-2xl bg-[#111110]/88 p-6 text-center backdrop-blur-sm">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-red-400">
               No Moves Left
             </p>
-            <h2 className="mt-1 text-3xl font-extrabold tracking-tight text-white">
+            <h2 className="mt-1 text-3xl font-bold tracking-tight text-[#f4f1ea]">
               Game Over
             </h2>
           </div>
 
-          <div className="flex items-center gap-6 rounded-xl border border-slate-800 bg-slate-900/90 px-6 py-3">
+          <div className="flex items-center gap-6 rounded-xl border border-[#292825] bg-[#181816] px-6 py-3">
             <div>
-              <p className="text-[11px] uppercase tracking-wider text-slate-400">
+              <p className="text-[11px] uppercase tracking-wider text-stone-500">
                 Score
               </p>
-              <p className="text-xl font-bold text-white">
+              <p className="text-xl font-bold tabular-nums text-[#f4f1ea]">
                 {score.toLocaleString()}
               </p>
             </div>
-            <div className="h-8 w-px bg-slate-800" />
+            <div className="h-8 w-px bg-[#292825]" />
             <div>
-              <p className="text-[11px] uppercase tracking-wider text-slate-400">
+              <p className="text-[11px] uppercase tracking-wider text-stone-500">
                 Max Tile
               </p>
-              <p className="text-xl font-bold text-sky-400">{maxTile}</p>
+              <p className="text-xl font-bold tabular-nums text-orange-400">
+                {maxTile}
+              </p>
             </div>
           </div>
 
@@ -139,7 +220,7 @@ export function Board({
             <button
               type="button"
               onClick={onShare}
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#f4f1ea] px-4 py-2.5 text-sm font-semibold text-[#111110] transition hover:bg-white"
             >
               <Share2 className="h-4 w-4" />
               Share Run
@@ -147,7 +228,7 @@ export function Board({
             <button
               type="button"
               onClick={onRestart}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-semibold text-slate-100 transition hover:bg-slate-700"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#3a3835] bg-[#201f1d] px-4 py-2.5 text-sm font-semibold text-[#f4f1ea] transition hover:bg-[#2a2926]"
             >
               <RotateCcw className="h-4 w-4" />
               Try Again

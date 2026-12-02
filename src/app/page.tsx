@@ -36,8 +36,22 @@ import {
 } from "@/engine/types";
 
 type ViewMode = "landing" | "game" | "replay";
+type ReplaySpeed = 0.5 | 1 | 2 | 4;
+
+interface ScorePopup {
+  id: number;
+  value: number;
+}
 
 const STORAGE_NAME_KEY = "2048_halflife_player_name";
+const STORAGE_BEST_PREFIX = "2048_halflife_best_";
+const REPLAY_SPEEDS: ReplaySpeed[] = [0.5, 1, 2, 4];
+const REPLAY_DELAY_MS: Record<ReplaySpeed, number> = {
+  0.5: 750,
+  1: 420,
+  2: 200,
+  4: 95,
+};
 
 function formatTime(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -45,35 +59,61 @@ function formatTime(totalSeconds: number): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+function readStoredBest(key: string): number {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? Math.max(0, parseInt(raw, 10) || 0) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredBest(key: string, value: number): void {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    return;
+  }
+}
+
 export default function HomePage() {
   const [view, setView] = useState<ViewMode>("landing");
-  const [seedDate] = useState<string>(() => getTodayUTC());
+  const [seedDate, setSeedDate] = useState<string>("");
   const [playerName, setPlayerName] = useState<string>("");
   const [difficulty, setDifficulty] = useState<Difficulty>("normal");
   const [muted, setMuted] = useState<boolean>(false);
   const [infoOpen, setInfoOpen] = useState<boolean>(false);
   const [shareOpen, setShareOpen] = useState<boolean>(false);
 
-  // Active game state + refs to keep audio/timers clean in React Strict Mode
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [shakeKey, setShakeKey] = useState<number>(0);
+  const [scorePopups, setScorePopups] = useState<ScorePopup[]>([]);
+  const [showMilestone, setShowMilestone] = useState<boolean>(false);
+  const [milestoneDismissed, setMilestoneDismissed] = useState<boolean>(false);
+  const [dailyBest, setDailyBest] = useState<number>(0);
+  const [allTimeBest, setAllTimeBest] = useState<number>(0);
+
   const gameStateRef = useRef<GameState | null>(null);
   const prngRef = useRef<(() => number) | null>(null);
+  const lastMoveTimeRef = useRef<number>(0);
+  const popupIdRef = useRef<number>(1);
 
-  // Replay state (when opening a ?run= link)
   const [decodedRun, setDecodedRun] = useState<DecodedRun | null>(null);
   const [replayState, setReplayState] = useState<GameState | null>(null);
   const [replayStep, setReplayStep] = useState<number>(0);
   const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
   const replayPrngRef = useRef<(() => number) | null>(null);
   const replayStateRef = useRef<GameState | null>(null);
 
-  // Load saved player name and check for ?run= share hash on mount
   useEffect(() => {
+    setSeedDate(getTodayUTC());
+
     try {
       const saved = localStorage.getItem(STORAGE_NAME_KEY);
       if (saved) setPlayerName(saved);
     } catch {
-      // Ignore storage errors
+      return;
     }
 
     const params = new URLSearchParams(window.location.search);
@@ -99,12 +139,43 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadBestScores = useCallback((date: string, diff: Difficulty) => {
+    const dailyKey = `${STORAGE_BEST_PREFIX}${date}_${diff}`;
+    const allTimeKey = `${STORAGE_BEST_PREFIX}all_${diff}`;
+    setDailyBest(readStoredBest(dailyKey));
+    setAllTimeBest(readStoredBest(allTimeKey));
+  }, []);
+
+  const updateBestScores = useCallback(
+    (date: string, diff: Difficulty, score: number) => {
+      const dailyKey = `${STORAGE_BEST_PREFIX}${date}_${diff}`;
+      const allTimeKey = `${STORAGE_BEST_PREFIX}all_${diff}`;
+
+      setDailyBest((prev) => {
+        if (score > prev) {
+          writeStoredBest(dailyKey, score);
+          return score;
+        }
+        return prev;
+      });
+
+      setAllTimeBest((prev) => {
+        if (score > prev) {
+          writeStoredBest(allTimeKey, score);
+          return score;
+        }
+        return prev;
+      });
+    },
+    [],
+  );
+
   const handlePlayerNameChange = (name: string) => {
     setPlayerName(name);
     try {
       localStorage.setItem(STORAGE_NAME_KEY, name);
     } catch {
-      // Ignore storage errors
+      return;
     }
   };
 
@@ -116,6 +187,7 @@ export default function HomePage() {
 
   const startGame = useCallback(
     (selectedDifficulty: Difficulty = difficulty) => {
+      if (!seedDate) return;
       const cleanName = playerName.trim() || "Anonymous";
       const prng = createSeededPRNG(seedDate, selectedDifficulty);
       const initial = createInitialState(
@@ -127,51 +199,110 @@ export default function HomePage() {
 
       prngRef.current = prng;
       gameStateRef.current = initial;
+      lastMoveTimeRef.current = performance.now();
       setGameState(initial);
+      setScorePopups([]);
+      setShowMilestone(false);
+      setMilestoneDismissed(false);
       setShareOpen(false);
+      loadBestScores(seedDate, selectedDifficulty);
       setView("game");
     },
-    [difficulty, playerName, seedDate],
+    [difficulty, playerName, seedDate, loadBestScores],
   );
 
-  const handleMove = useCallback((direction: Direction) => {
-    const current = gameStateRef.current;
-    const prng = prngRef.current;
-    if (!current || !prng || current.status !== "playing") return;
+  const handleMove = useCallback(
+    (direction: Direction) => {
+      const current = gameStateRef.current;
+      const prng = prngRef.current;
+      if (!current || !prng || current.status !== "playing" || showMilestone) {
+        return;
+      }
 
-    const result = applyMove(current, direction, prng);
-    if (!result.moved) return;
+      const now = performance.now();
+      const deltaTenths =
+        current.difficulty === "hard"
+          ? Math.min(
+              255,
+              Math.max(0, Math.round((now - lastMoveTimeRef.current) / 100)),
+            )
+          : 0;
 
-    gameStateRef.current = result.state;
-    setGameState(result.state);
+      const result = applyMove(current, direction, prng, deltaTenths);
+      if (!result.moved) return;
 
-    if (result.mergedValues.length > 0) {
-      synth.playMerge(result.mergedValues);
-    } else {
-      synth.playSlide();
-    }
+      lastMoveTimeRef.current = now;
+      gameStateRef.current = result.state;
+      setGameState(result.state);
+      updateBestScores(
+        result.state.seedDate,
+        result.state.difficulty,
+        result.state.score,
+      );
 
-    if (result.decayedCount > 0) {
-      synth.playDecay();
-    }
+      if (result.scoreDelta > 0) {
+        const id = popupIdRef.current++;
+        setScorePopups((prev) => [
+          ...prev.slice(-4),
+          { id, value: result.scoreDelta },
+        ]);
+        window.setTimeout(() => {
+          setScorePopups((prev) => prev.filter((p) => p.id !== id));
+        }, 680);
+      }
 
-    if (result.state.status === "gameover") {
-      synth.playGameOver();
-    }
-  }, []);
+      const hasBigMerge = result.mergedValues.some((v) => v >= 256);
+      if (hasBigMerge || result.decayedCount > 0) {
+        setShakeKey((k) => k + 1);
+      }
+
+      if (result.mergedValues.length > 0) {
+        synth.playMerge(result.mergedValues);
+      } else {
+        synth.playSlide();
+      }
+
+      if (result.decayedCount > 0) {
+        synth.playDecay();
+      }
+
+      if (
+        result.state.hasReached2048 &&
+        !milestoneDismissed &&
+        !current.hasReached2048
+      ) {
+        setShowMilestone(true);
+      }
+
+      if (result.state.status === "gameover") {
+        synth.playGameOver();
+      }
+    },
+    [milestoneDismissed, showMilestone, updateBestScores],
+  );
 
   const togglePause = () => {
     const current = gameStateRef.current;
-    if (!current || current.status === "gameover") return;
+    if (!current || current.status === "gameover" || showMilestone) return;
     const nextStatus = current.status === "paused" ? "playing" : "paused";
+    if (nextStatus === "playing") {
+      lastMoveTimeRef.current = performance.now();
+    }
     const updated: GameState = { ...current, status: nextStatus };
     gameStateRef.current = updated;
     setGameState(updated);
   };
 
-  // Elapsed seconds counter (runs while actively playing)
+  const handleContinueMilestone = () => {
+    setMilestoneDismissed(true);
+    setShowMilestone(false);
+    lastMoveTimeRef.current = performance.now();
+  };
+
   useEffect(() => {
-    if (view !== "game" || gameState?.status !== "playing") return;
+    if (view !== "game" || gameState?.status !== "playing" || showMilestone) {
+      return;
+    }
 
     const timer = window.setInterval(() => {
       const current = gameStateRef.current;
@@ -185,14 +316,14 @@ export default function HomePage() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [view, gameState?.status]);
+  }, [view, gameState?.status, showMilestone]);
 
-  // Real-time decay loop (Hard mode only)
   useEffect(() => {
     if (
       view !== "game" ||
       gameState?.status !== "playing" ||
-      gameState.difficulty !== "hard"
+      gameState.difficulty !== "hard" ||
+      showMilestone
     ) {
       return;
     }
@@ -211,15 +342,15 @@ export default function HomePage() {
         gameStateRef.current = result.state;
         setGameState(result.state);
         if (result.decayedCount > 0) {
+          setShakeKey((k) => k + 1);
           synth.playDecay();
         }
       }
     }, 50);
 
     return () => window.clearInterval(interval);
-  }, [view, gameState?.status, gameState?.difficulty]);
+  }, [view, gameState?.status, gameState?.difficulty, showMilestone]);
 
-  // Replay playback loop
   useEffect(() => {
     if (view !== "replay" || !replayPlaying || !decodedRun) return;
 
@@ -233,15 +364,25 @@ export default function HomePage() {
       const prng = replayPrngRef.current;
       if (!current || !prng) return;
 
+      let working = current;
+      const deltaTenths =
+        decodedRun.difficulty === "hard"
+          ? (decodedRun.moveDeltas[replayStep] ?? 0)
+          : 0;
+
+      if (decodedRun.difficulty === "hard" && deltaTenths > 0) {
+        working = tickRealTimeDecay(working, deltaTenths / 10).state;
+      }
+
       const dir = decodedRun.moves[replayStep];
-      const res = applyMove(current, dir, prng);
+      const res = applyMove(working, dir, prng, deltaTenths);
       replayStateRef.current = res.state;
       setReplayState(res.state);
       setReplayStep((s) => s + 1);
-    }, 110);
+    }, REPLAY_DELAY_MS[replaySpeed]);
 
     return () => window.clearTimeout(timer);
-  }, [view, replayPlaying, replayStep, decodedRun]);
+  }, [view, replayPlaying, replayStep, decodedRun, replaySpeed]);
 
   const restartReplay = () => {
     if (!decodedRun) return;
@@ -259,6 +400,12 @@ export default function HomePage() {
     setReplayPlaying(true);
   };
 
+  const cycleReplaySpeed = () => {
+    const idx = REPLAY_SPEEDS.indexOf(replaySpeed);
+    const next = REPLAY_SPEEDS[(idx + 1) % REPLAY_SPEEDS.length];
+    setReplaySpeed(next);
+  };
+
   const exitReplayToLanding = () => {
     const url = new URL(window.location.href);
     url.searchParams.delete("run");
@@ -269,10 +416,9 @@ export default function HomePage() {
   };
 
   return (
-    <main className="relative min-h-screen w-full bg-[radial-gradient(ellipse_at_top,_rgba(14,165,233,0.12),_transparent_55%)]">
+    <main className="relative min-h-screen w-full bg-[#111110]">
       <CustomCursor />
 
-      {/* LANDING VIEW */}
       {view === "landing" && (
         <LandingScreen
           playerName={playerName}
@@ -285,31 +431,29 @@ export default function HomePage() {
         />
       )}
 
-      {/* ACTIVE GAME VIEW */}
       {view === "game" && gameState && (
-        <div className="mx-auto flex min-h-screen w-full max-w-[500px] flex-col items-center justify-center px-4 py-6">
-          {/* Top Navigation Bar */}
+        <div className="mx-auto flex min-h-screen w-full max-w-[492px] flex-col items-center justify-center px-4 py-6">
           <div className="mb-4 flex w-full items-center justify-between">
             <button
               type="button"
               onClick={() => setView("landing")}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#292825] bg-[#181816] px-3 py-2 text-xs font-semibold text-stone-300 transition hover:border-[#3a3835] hover:text-[#f4f1ea]"
             >
               <ArrowLeft className="h-4 w-4" />
               Menu
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={toggleMute}
                 aria-label={muted ? "Unmute audio" : "Mute audio"}
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-2 text-slate-300 transition hover:border-slate-700 hover:text-white"
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-300 transition hover:border-[#3a3835] hover:text-[#f4f1ea]"
               >
                 {muted ? (
-                  <VolumeX className="h-4 w-4 text-rose-400" />
+                  <VolumeX className="h-4 w-4 text-red-400" />
                 ) : (
-                  <Volume2 className="h-4 w-4 text-sky-400" />
+                  <Volume2 className="h-4 w-4 text-orange-400" />
                 )}
               </button>
 
@@ -317,7 +461,7 @@ export default function HomePage() {
                 type="button"
                 onClick={() => setInfoOpen(true)}
                 aria-label="How to play"
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-2 text-slate-300 transition hover:border-slate-700 hover:text-white"
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-300 transition hover:border-[#3a3835] hover:text-[#f4f1ea]"
               >
                 <Info className="h-4 w-4" />
               </button>
@@ -325,14 +469,14 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={togglePause}
-                disabled={gameState.status === "gameover"}
+                disabled={gameState.status === "gameover" || showMilestone}
                 aria-label={
                   gameState.status === "paused" ? "Resume game" : "Pause game"
                 }
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-2 text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-40"
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-300 transition hover:border-[#3a3835] hover:text-[#f4f1ea] disabled:opacity-40"
               >
                 {gameState.status === "paused" ? (
-                  <Play className="h-4 w-4 fill-current text-sky-400" />
+                  <Play className="h-4 w-4 fill-current text-orange-400" />
                 ) : (
                   <Pause className="h-4 w-4" />
                 )}
@@ -342,69 +486,96 @@ export default function HomePage() {
                 type="button"
                 onClick={() => startGame(gameState.difficulty)}
                 aria-label="Restart daily puzzle"
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-2 text-slate-300 transition hover:border-slate-700 hover:text-white"
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-300 transition hover:border-[#3a3835] hover:text-[#f4f1ea]"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          {/* HUD: Score, Max Tile, Time */}
-          <div className="mb-4 grid w-full grid-cols-3 gap-2.5">
-            <div className="rounded-xl border border-slate-800/90 bg-slate-900/80 px-3.5 py-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="mb-4 grid w-full grid-cols-4 gap-2">
+            <div className="relative rounded-xl border border-[#292825] bg-[#181816] px-3 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
                 Score
               </p>
-              <p className="mt-0.5 text-xl font-bold text-white">
+              <p className="mt-0.5 text-lg font-bold tabular-nums text-[#f4f1ea]">
                 {gameState.score.toLocaleString()}
               </p>
+              <div className="pointer-events-none absolute right-2.5 top-1">
+                {scorePopups.map((popup) => (
+                  <span
+                    key={popup.id}
+                    className="animate-score-float absolute right-0 top-0 text-xs font-bold tabular-nums text-orange-400"
+                  >
+                    +{popup.value}
+                  </span>
+                ))}
+              </div>
             </div>
 
-            <div className="rounded-xl border border-slate-800/90 bg-slate-900/80 px-3.5 py-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Max Tile
+            <div className="rounded-xl border border-[#292825] bg-[#181816] px-3 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
+                Today
               </p>
-              <p className="mt-0.5 text-xl font-bold text-sky-400">
-                {gameState.maxTile}
+              <p className="mt-0.5 text-lg font-bold tabular-nums text-stone-200">
+                {dailyBest.toLocaleString()}
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800/90 bg-slate-900/80 px-3.5 py-2.5">
-              <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="rounded-xl border border-[#292825] bg-[#181816] px-3 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
+                Best
+              </p>
+              <p className="mt-0.5 text-lg font-bold tabular-nums text-amber-400">
+                {allTimeBest.toLocaleString()}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#292825] bg-[#181816] px-3 py-2.5">
+              <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-stone-500">
                 <Clock className="h-3 w-3" />
                 Time
               </p>
-              <p className="mt-0.5 text-xl font-bold text-slate-100">
+              <p className="mt-0.5 text-lg font-bold tabular-nums text-stone-200">
                 {formatTime(gameState.elapsedSeconds)}
               </p>
             </div>
           </div>
 
-          {/* Board */}
           <Board
             tiles={gameState.tiles}
             status={gameState.status}
             score={gameState.score}
             maxTile={gameState.maxTile}
+            shakeKey={shakeKey}
+            showMilestone={showMilestone}
             onMove={handleMove}
             onResume={togglePause}
             onRestart={() => startGame(gameState.difficulty)}
             onShare={() => setShareOpen(true)}
+            onContinueMilestone={handleContinueMilestone}
           />
 
-          {/* Footer Meta Bar */}
-          <div className="mt-4 flex w-full items-center justify-between text-xs text-slate-400">
+          <p
+            className={`mt-3 text-center text-xs text-stone-500 transition-opacity duration-300 ${
+              gameState.moves.length > 0 ? "opacity-0" : "opacity-100"
+            }`}
+          >
+            Use Arrow keys, WASD, or click &amp; drag on the board
+          </p>
+
+          <div className="mt-2 flex w-full items-center justify-between text-xs text-stone-400">
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-200">
+              <span className="font-semibold text-[#f4f1ea]">
                 {gameState.playerName}
               </span>
-              <span>•</span>
-              <span className="capitalize text-sky-400">
+              <span className="text-stone-600">•</span>
+              <span className="text-orange-400">
                 {DIFFICULTY_CONFIGS[gameState.difficulty].label}
               </span>
-              <span>•</span>
-              <span className="inline-flex items-center gap-1">
-                <Calendar className="h-3 w-3" />
+              <span className="text-stone-600">•</span>
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Calendar className="h-3 w-3 text-stone-500" />
                 {gameState.seedDate}
               </span>
             </div>
@@ -412,27 +583,26 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setShareOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 font-semibold text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#292825] bg-[#181816] px-2.5 py-1.5 font-semibold text-[#f4f1ea] transition hover:border-[#3a3835]"
             >
-              <Share2 className="h-3.5 w-3.5 text-sky-400" />
+              <Share2 className="h-3.5 w-3.5 text-orange-400" />
               Share
             </button>
           </div>
         </div>
       )}
 
-      {/* VERIFIED REPLAY VIEW */}
       {view === "replay" && decodedRun && replayState && (
-        <div className="mx-auto flex min-h-screen w-full max-w-[500px] flex-col items-center justify-center px-4 py-6">
-          <div className="mb-4 flex w-full items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3">
+        <div className="mx-auto flex min-h-screen w-full max-w-[492px] flex-col items-center justify-center px-4 py-6">
+          <div className="mb-4 flex w-full items-center justify-between rounded-2xl border border-[#292825] bg-[#181816] px-4 py-3">
             <div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-400">
                 <ShieldCheck className="h-4 w-4" />
                 Verified Daily Run
               </p>
-              <p className="mt-0.5 text-sm font-bold text-white">
+              <p className="mt-0.5 text-sm font-bold text-[#f4f1ea]">
                 {decodedRun.playerName}{" "}
-                <span className="font-normal text-slate-400">
+                <span className="font-normal text-stone-400">
                   • {DIFFICULTY_CONFIGS[decodedRun.difficulty].label} •{" "}
                   {decodedRun.seedDate}
                 </span>
@@ -440,10 +610,10 @@ export default function HomePage() {
             </div>
 
             <div className="text-right">
-              <p className="text-lg font-extrabold text-white">
+              <p className="text-lg font-bold tabular-nums text-[#f4f1ea]">
                 {decodedRun.verifiedScore.toLocaleString()}
               </p>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs tabular-nums text-stone-400">
                 {formatTime(decodedRun.totalSeconds)}
               </p>
             </div>
@@ -462,11 +632,11 @@ export default function HomePage() {
           />
 
           <div className="mt-4 flex w-full items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setReplayPlaying((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#f4f1ea] px-3.5 py-2 text-xs font-semibold text-[#111110] transition hover:bg-white"
               >
                 {replayPlaying ? (
                   <>
@@ -483,14 +653,22 @@ export default function HomePage() {
 
               <button
                 type="button"
-                onClick={restartReplay}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800"
+                onClick={cycleReplaySpeed}
+                className="rounded-xl border border-[#292825] bg-[#181816] px-2.5 py-2 text-xs font-semibold tabular-nums text-stone-200 transition hover:border-[#3a3835]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Restart
+                {replaySpeed}x
               </button>
 
-              <span className="text-xs text-slate-400">
+              <button
+                type="button"
+                onClick={restartReplay}
+                aria-label="Restart replay"
+                className="rounded-xl border border-[#292825] bg-[#181816] p-2 text-stone-200 transition hover:border-[#3a3835]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="ml-1 text-xs tabular-nums text-stone-500">
                 {replayStep}/{decodedRun.moves.length}
               </span>
             </div>
@@ -498,15 +676,14 @@ export default function HomePage() {
             <button
               type="button"
               onClick={exitReplayToLanding}
-              className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-700"
+              className="rounded-xl border border-[#3a3835] bg-[#201f1d] px-3.5 py-2 text-xs font-semibold text-[#f4f1ea] transition hover:bg-[#2a2926]"
             >
-              Play Today&apos;s Puzzle
+              Play Today
             </button>
           </div>
         </div>
       )}
 
-      {/* MODALS */}
       <InfoModal open={infoOpen} onClose={() => setInfoOpen(false)} />
       {gameState && (
         <ShareModal

@@ -4,6 +4,7 @@ import {
   Direction,
   GameState,
   Tile,
+  getDecayLimit,
 } from "./types";
 
 export const GRID_SIZE = 4;
@@ -11,6 +12,7 @@ export const GRID_SIZE = 4;
 export interface MoveResult {
   state: GameState;
   moved: boolean;
+  scoreDelta: number;
   mergedValues: number[];
   decayedCount: number;
 }
@@ -20,10 +22,6 @@ export interface TickResult {
   decayedCount: number;
 }
 
-/**
- * Spawns a single tile (90% chance of 2, 10% chance of 4) on a random empty cell
- * using the deterministic PRNG.
- */
 function spawnTile(
   tiles: Tile[],
   nextTileId: number,
@@ -65,9 +63,6 @@ function spawnTile(
   };
 }
 
-/**
- * Creates a fresh game state with 2 starting tiles.
- */
 export function createInitialState(
   difficulty: Difficulty,
   playerName: string,
@@ -91,19 +86,18 @@ export function createInitialState(
     tiles,
     score: 0,
     maxTile,
+    hasReached2048: false,
     status: "playing",
     difficulty,
     seedDate,
     playerName,
     moves: [],
+    moveDeltas: [],
     elapsedSeconds: 0,
     nextTileId,
   };
 }
 
-/**
- * Checks whether any valid move remains on the board.
- */
 export function canMove(tiles: Tile[]): boolean {
   if (tiles.length < GRID_SIZE * GRID_SIZE) return true;
 
@@ -125,44 +119,39 @@ export function canMove(tiles: Tile[]): boolean {
   return false;
 }
 
-/**
- * Applies a single decay step to a tile that has reached 0.
- */
-function decayTile(
-  tile: Tile,
-  minDecayValue: number,
-  decayLimit: number,
-): Tile {
+function decayTile(tile: Tile, difficulty: Difficulty): Tile {
   const nextValue = Math.max(2, Math.floor(tile.value / 2));
-  const stillDecays = nextValue >= minDecayValue;
+  const nextLimit = getDecayLimit(difficulty, nextValue);
 
   return {
     ...tile,
     value: nextValue,
     justDecayed: true,
-    decayRemaining: stillDecays ? decayLimit : null,
-    decayMax: stillDecays ? decayLimit : null,
+    decayRemaining: nextLimit,
+    decayMax: nextLimit,
   };
 }
 
-/**
- * Applies a directional swipe to the board, handles merges, move-based decay,
- * spawns the next tile, and checks for game over.
- */
 export function applyMove(
   state: GameState,
   direction: Direction,
   prng: () => number,
+  deltaTenths = 0,
 ): MoveResult {
   if (state.status !== "playing") {
-    return { state, moved: false, mergedValues: [], decayedCount: 0 };
+    return {
+      state,
+      moved: false,
+      scoreDelta: 0,
+      mergedValues: [],
+      decayedCount: 0,
+    };
   }
 
   const config = DIFFICULTY_CONFIGS[state.difficulty];
   const isVertical = direction === "up" || direction === "down";
   const isReverse = direction === "right" || direction === "down";
 
-  // Reset transient animation flags
   const workingTiles: Tile[] = state.tiles.map((t) => ({
     ...t,
     isNew: false,
@@ -193,20 +182,19 @@ export function applyMove(
       const next = line[i + 1];
 
       if (next && current.value === next.value) {
-        // Merge current + next into a single tile at targetPos
         const mergedValue = current.value * 2;
         const newRow = isVertical ? targetPos : lineIdx;
         const newCol = isVertical ? lineIdx : targetPos;
+        const limit = getDecayLimit(state.difficulty, mergedValue);
 
-        const hasDecay = mergedValue >= config.minDecayValue;
         nextTiles.push({
           ...current,
           value: mergedValue,
           row: newRow,
           col: newCol,
           isMerged: true,
-          decayRemaining: hasDecay ? config.decayLimit : null,
-          decayMax: hasDecay ? config.decayLimit : null,
+          decayRemaining: limit,
+          decayMax: limit,
         });
 
         scoreDelta += mergedValue;
@@ -214,7 +202,6 @@ export function applyMove(
         moved = true;
         i += 2;
       } else {
-        // Slide current tile to targetPos
         const newRow = isVertical ? targetPos : lineIdx;
         const newCol = isVertical ? lineIdx : targetPos;
 
@@ -235,10 +222,15 @@ export function applyMove(
   }
 
   if (!moved) {
-    return { state, moved: false, mergedValues: [], decayedCount: 0 };
+    return {
+      state,
+      moved: false,
+      scoreDelta: 0,
+      mergedValues: [],
+      decayedCount: 0,
+    };
   }
 
-  // Apply move-based decay for Easy / Normal
   let decayedCount = 0;
   const afterDecayTiles =
     config.timerMode === "moves"
@@ -247,43 +239,50 @@ export function applyMove(
           const remaining = tile.decayRemaining - 1;
           if (remaining <= 0) {
             decayedCount += 1;
-            return decayTile(tile, config.minDecayValue, config.decayLimit);
+            return decayTile(tile, state.difficulty);
           }
           return { ...tile, decayRemaining: remaining };
         })
       : nextTiles;
 
-  // Spawn next tile
   const spawned = spawnTile(afterDecayTiles, state.nextTileId, prng);
-  const maxTile = spawned.tiles.reduce((max, t) => Math.max(max, t.value), 0);
+  const currentMax = spawned.tiles.reduce(
+    (max, t) => Math.max(max, t.value),
+    0,
+  );
+  const nextMaxTile = Math.max(state.maxTile, currentMax);
   const status = canMove(spawned.tiles) ? "playing" : "gameover";
+  const clampedDelta = Math.min(255, Math.max(0, Math.round(deltaTenths)));
 
   return {
     state: {
       ...state,
       tiles: spawned.tiles,
       score: state.score + scoreDelta,
-      maxTile: Math.max(state.maxTile, maxTile),
+      maxTile: nextMaxTile,
+      hasReached2048: state.hasReached2048 || nextMaxTile >= 2048,
       status,
       moves: [...state.moves, direction],
+      moveDeltas: [...state.moveDeltas, clampedDelta],
       nextTileId: spawned.nextTileId,
     },
     moved: true,
+    scoreDelta,
     mergedValues,
     decayedCount,
   };
 }
 
-/**
- * Advances real-time decay timers (Hard mode only).
- * Call this from a requestAnimationFrame or interval loop.
- */
 export function tickRealTimeDecay(
   state: GameState,
   deltaSeconds: number,
 ): TickResult {
   const config = DIFFICULTY_CONFIGS[state.difficulty];
-  if (state.status !== "playing" || config.timerMode !== "seconds") {
+  if (
+    state.status !== "playing" ||
+    config.timerMode !== "seconds" ||
+    deltaSeconds <= 0
+  ) {
     return { state, decayedCount: 0 };
   }
 
@@ -294,15 +293,21 @@ export function tickRealTimeDecay(
     if (tile.decayRemaining === null) return tile;
     changed = true;
 
-    const remaining = tile.decayRemaining - deltaSeconds;
-    if (remaining <= 0) {
+    let remaining = tile.decayRemaining - deltaSeconds;
+    let currentTile = tile;
+
+    while (remaining <= 0 && currentTile.decayRemaining !== null) {
       decayedCount += 1;
-      return decayTile(tile, config.minDecayValue, config.decayLimit);
+      currentTile = decayTile(currentTile, state.difficulty);
+      if (currentTile.decayRemaining === null) {
+        return currentTile;
+      }
+      remaining = currentTile.decayRemaining + remaining;
     }
 
     return {
-      ...tile,
-      justDecayed: false,
+      ...currentTile,
+      justDecayed: currentTile !== tile,
       decayRemaining: remaining,
     };
   });

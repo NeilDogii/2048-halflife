@@ -67,21 +67,20 @@ export function CustomCursor() {
     };
 
     const render = () => {
-      // Smooth spring-like follow for the outer ring
-      ringX += (mouseX - ringX) * 0.22;
-      ringY += (mouseY - ringY) * 0.22;
+      ringX += (mouseX - ringX) * 0.24;
+      ringY += (mouseY - ringY) * 0.24;
 
       if (dotRef.current) {
-        const dotScale = isPressed ? 0.7 : isHovering ? 1.4 : 1;
+        const dotScale = isPressed ? 0.7 : isHovering ? 1.35 : 1;
         dotRef.current.style.transform = `translate3d(${mouseX}px, ${mouseY}px, 0) translate(-50%, -50%) scale(${dotScale})`;
       }
 
       if (ringRef.current) {
-        const ringScale = isPressed ? 0.8 : isHovering ? 1.55 : 1;
+        const ringScale = isPressed ? 0.82 : isHovering ? 1.45 : 1;
         ringRef.current.style.transform = `translate3d(${ringX}px, ${ringY}px, 0) translate(-50%, -50%) scale(${ringScale})`;
         ringRef.current.style.borderColor = isHovering
-          ? "rgba(56, 189, 248, 0.9)"
-          : "rgba(148, 163, 184, 0.55)";
+          ? "rgba(234, 88, 12, 0.85)"
+          : "rgba(168, 162, 158, 0.45)";
       }
 
       rafId = requestAnimationFrame(render);
@@ -111,12 +110,12 @@ export function CustomCursor() {
       <div
         ref={ringRef}
         aria-hidden="true"
-        className="pointer-events-none fixed left-0 top-0 z-9999 h-8 w-8 rounded-full border border-slate-400/55 opacity-0 transition-[border-color,opacity] duration-150 will-change-transform"
+        className="pointer-events-none fixed left-0 top-0 z-9999 h-7 w-7 rounded-full border border-stone-400/45 opacity-0 transition-[border-color,opacity] duration-150 will-change-transform"
       />
       <div
         ref={dotRef}
         aria-hidden="true"
-        className="pointer-events-none fixed left-0 top-0 z-9999 h-2 w-2 rounded-full bg-sky-400 opacity-0 shadow-[0_0_10px_rgba(56,189,248,0.85)] transition-opacity duration-150 will-change-transform"
+        className="pointer-events-none fixed left-0 top-0 z-9999 h-2 w-2 rounded-full bg-orange-500 opacity-0 transition-opacity duration-150 will-change-transform"
       />
     </>
   );

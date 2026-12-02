@@ -1,8 +1,8 @@
-import { applyMove, createInitialState } from "./game";
+import { applyMove, createInitialState, tickRealTimeDecay } from "./game";
 import { createSeededPRNG, dateToOffset, offsetToDate } from "./prng";
 import { DecodedRun, Difficulty, Direction, GameState } from "./types";
 
-const HASH_VERSION = 1;
+const HASH_VERSION = 2;
 
 const DIFFICULTY_TO_BYTE: Record<Difficulty, number> = {
   easy: 0,
@@ -52,19 +52,6 @@ function fromBase64Url(str: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Encodes a completed (or in-progress) GameState into a compact Base64url hash.
- *
- * Binary layout:
- * [0]       Version (1B)
- * [1..2]    DateOffset from 2026-01-01 (2B, uint16 BE)
- * [3]       Difficulty (1B: 0=easy, 1=normal, 2=hard)
- * [4..5]    TotalSeconds (2B, uint16 BE, capped at 65535)
- * [6..7]    MoveCount (2B, uint16 BE, capped at 65535)
- * [8]       NameByteLength (1B, max 32 bytes)
- * [9..9+L]  UTF-8 Player Name
- * [rest]    Packed moves (4 moves per byte, 2 bits each)
- */
 export function encodeRunHash(state: GameState): string {
   const encoder = new TextEncoder();
   const rawNameBytes = encoder.encode(state.playerName.trim() || "Anonymous");
@@ -77,10 +64,12 @@ export function encodeRunHash(state: GameState): string {
   );
   const moveCount = Math.min(65535, state.moves.length);
   const packedMoveBytes = Math.ceil(moveCount / 4);
+  const hasDeltas = state.difficulty === "hard";
+  const deltaBytes = hasDeltas ? moveCount : 0;
 
   const headerSize = 9;
   const buffer = new Uint8Array(
-    headerSize + nameBytes.length + packedMoveBytes,
+    headerSize + nameBytes.length + packedMoveBytes + deltaBytes,
   );
   const view = new DataView(buffer.buffer);
 
@@ -100,13 +89,19 @@ export function encodeRunHash(state: GameState): string {
     buffer[byteIdx] |= DIR_TO_BITS[state.moves[i]] << shift;
   }
 
+  if (hasDeltas) {
+    const deltasStart = movesStart + packedMoveBytes;
+    for (let i = 0; i < moveCount; i++) {
+      buffer[deltasStart + i] = Math.min(
+        255,
+        Math.max(0, Math.round(state.moveDeltas[i] ?? 0)),
+      );
+    }
+  }
+
   return toBase64Url(buffer);
 }
 
-/**
- * Decodes a Base64url run hash and deterministically replays all moves
- * against the daily seed to verify the score and max tile.
- */
 export function decodeAndVerifyRun(hash: string): DecodedRun | null {
   try {
     const bytes = fromBase64Url(hash.trim());
@@ -114,7 +109,7 @@ export function decodeAndVerifyRun(hash: string): DecodedRun | null {
 
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const version = view.getUint8(0);
-    if (version !== HASH_VERSION) return null;
+    if (version !== HASH_VERSION && version !== 1) return null;
 
     const dateOffset = view.getUint16(1, false);
     const diffByte = view.getUint8(3);
@@ -127,7 +122,12 @@ export function decodeAndVerifyRun(hash: string): DecodedRun | null {
 
     const movesStart = 9 + nameLen;
     const expectedMoveBytes = Math.ceil(moveCount / 4);
-    if (bytes.length < movesStart + expectedMoveBytes) return null;
+    const hasDeltas = version === 2 && difficulty === "hard";
+    const expectedDeltaBytes = hasDeltas ? moveCount : 0;
+
+    if (bytes.length < movesStart + expectedMoveBytes + expectedDeltaBytes) {
+      return null;
+    }
 
     const decoder = new TextDecoder();
     const playerName =
@@ -142,13 +142,23 @@ export function decodeAndVerifyRun(hash: string): DecodedRun | null {
       moves.push(BITS_TO_DIR[bits]);
     }
 
-    // Deterministically replay the run to verify score and max tile
+    const moveDeltas: number[] = [];
+    if (hasDeltas) {
+      const deltasStart = movesStart + expectedMoveBytes;
+      for (let i = 0; i < moveCount; i++) {
+        moveDeltas.push(bytes[deltasStart + i]);
+      }
+    }
+
     const prng = createSeededPRNG(seedDate, difficulty);
     let simState = createInitialState(difficulty, playerName, seedDate, prng);
 
-    for (const dir of moves) {
-      const res = applyMove(simState, dir, prng);
-      simState = res.state;
+    for (let i = 0; i < moves.length; i++) {
+      const deltaTenths = hasDeltas ? moveDeltas[i] : 0;
+      if (hasDeltas && deltaTenths > 0) {
+        simState = tickRealTimeDecay(simState, deltaTenths / 10).state;
+      }
+      simState = applyMove(simState, moves[i], prng, deltaTenths).state;
     }
 
     return {
@@ -158,6 +168,7 @@ export function decodeAndVerifyRun(hash: string): DecodedRun | null {
       totalSeconds,
       playerName,
       moves,
+      moveDeltas,
       verifiedScore: simState.score,
       verifiedMaxTile: simState.maxTile,
       isValid: true,
@@ -167,9 +178,6 @@ export function decodeAndVerifyRun(hash: string): DecodedRun | null {
   }
 }
 
-/**
- * Helper to build a full shareable URL for the current run.
- */
 export function buildShareUrl(state: GameState): string {
   const hash = encodeRunHash(state);
   if (typeof window === "undefined") return `?run=${hash}`;
